@@ -9,6 +9,7 @@ import { AuthModule } from './auth/auth.module';
 import { AwgPeersModule } from './awg-peers/awg-peers.module';
 import { ConfigProfileModule } from './config-profiles/config-profile.module';
 import { ConnectionsModule } from './connections/connections.module';
+import { CoresModule } from './cores/cores.module';
 import { ExternalSquadModule } from './external-squads/external-squads.module';
 import { HostsModule } from './hosts/hosts.module';
 import { HwidUserDevicesModule } from './hwid-user-devices/hwid-user-devices.module';
@@ -43,6 +44,7 @@ import { UsersModule } from './users/users.module';
         ConditionalModule.registerWhen(SubscriptionResponseRulesModule, () => isRestApi()),
         ConditionalModule.registerWhen(SubscriptionModule, () => isRestApi()),
         ConditionalModule.registerWhen(ApiTokensModule, () => isRestApi()),
+        CoresModule,
         ConfigProfileModule,
         AwgPeersModule,
         InternalSquadModule,

@@ -10,6 +10,7 @@ import { Injectable } from '@nestjs/common';
 import { TxKyselyService } from '@common/database';
 import { getKyselyUuid } from '@common/helpers';
 import { values } from '@common/helpers/kysely/values';
+import { TCoreType } from '@libs/contracts/constants';
 
 import { ConfigProfileConverter } from '../converters/config-profile.converter';
 import { ConfigProfileInboundWithSquadsEntity } from '../entities';
@@ -65,6 +66,16 @@ export class ConfigProfileRepository {
             return null;
         }
         return this.configProfileConverter.fromPrismaModelToEntity(result);
+    }
+
+    public async getCoreTypeByUuid(uuid: string): Promise<null | TCoreType> {
+        const result = await this.qb.kysely
+            .selectFrom('configProfiles')
+            .select('coreType')
+            .where('uuid', '=', getKyselyUuid(uuid))
+            .executeTakeFirst();
+
+        return result?.coreType ?? null;
     }
 
     public async update({
@@ -169,13 +180,6 @@ export class ConfigProfileRepository {
         }
 
         return new ConfigProfileWithInboundsAndNodesEntity(result);
-    }
-
-    public async deleteAwgPeersByInboundUuid(inboundUuid: string): Promise<void> {
-        await this.qb.kysely
-            .deleteFrom('userAwgPeers')
-            .where('inboundUuid', '=', getKyselyUuid(inboundUuid))
-            .execute();
     }
 
     public async createManyConfigProfileInbounds(inbounds: ConfigProfileInboundEntity[]): Promise<{

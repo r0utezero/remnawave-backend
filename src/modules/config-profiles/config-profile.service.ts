@@ -4,18 +4,17 @@ import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { Injectable, Logger } from '@nestjs/common';
 import { QueryBus } from '@nestjs/cqrs';
 
-import { getSortedProfileConfig, parseProfileConfig } from '@common/helpers/core-config';
-import { XRayConfig } from '@common/helpers/xray-config';
 import { RawCacheService } from '@common/raw-cache';
 import { fail, ok, TResult } from '@common/types';
 import { diffInbounds } from '@common/utils/inbounds';
-import {
-    AMNEZIAWG_INBOUND_TYPE,
-    CACHE_KEYS,
-    CORE_TYPE,
-    TCoreType,
-} from '@libs/contracts/constants';
+import { CACHE_KEYS, CORE_TYPE, TCoreType } from '@libs/contracts/constants';
 import { ERRORS } from '@libs/contracts/constants/errors';
+
+import { CoreDriversService } from '@modules/cores/core-drivers.service';
+import {
+    ICoreDriver,
+    IProfileInboundUpdate,
+} from '@modules/cores/interfaces/core-driver.interface';
 
 import { NodesQueuesService } from '@queue/_nodes';
 
@@ -29,14 +28,6 @@ import { GetConfigProfilesResponseModel } from './models/get-config-profiles.res
 import { GetSnippetsQuery } from './queries/get-snippets';
 import { ConfigProfileRepository } from './repositories/config-profile.repository';
 
-function getAwgAddress(rawInbound: unknown): string | undefined {
-    if (rawInbound && typeof rawInbound === 'object' && 'address' in rawInbound) {
-        return String(rawInbound.address);
-    }
-
-    return undefined;
-}
-
 @Injectable()
 export class ConfigProfileService {
     private readonly logger = new Logger(ConfigProfileService.name);
@@ -46,6 +37,7 @@ export class ConfigProfileService {
         private readonly nodesQueuesService: NodesQueuesService,
         private readonly queryBus: QueryBus,
         private readonly rawCache: RawCacheService,
+        private readonly coreDrivers: CoreDriversService,
     ) {}
 
     public async getConfigProfiles(): Promise<TResult<GetConfigProfilesResponseModel>> {
@@ -53,10 +45,9 @@ export class ConfigProfileService {
             const configProfiles = await this.configProfileRepository.getAllConfigProfiles();
 
             for (const configProfile of configProfiles) {
-                configProfile.config = getSortedProfileConfig(
-                    configProfile.coreType,
-                    configProfile.config,
-                );
+                configProfile.config = this.coreDrivers
+                    .get(configProfile.coreType)
+                    .getSortedConfig(configProfile.config);
             }
 
             const total = await this.configProfileRepository.getTotalConfigProfiles();
@@ -78,10 +69,9 @@ export class ConfigProfileService {
                 return fail(ERRORS.CONFIG_PROFILE_NOT_FOUND);
             }
 
-            configProfile.config = getSortedProfileConfig(
-                configProfile.coreType,
-                configProfile.config,
-            );
+            configProfile.config = this.coreDrivers
+                .get(configProfile.coreType)
+                .getSortedConfig(configProfile.config);
 
             return ok(new GetConfigProfileByUuidResponseModel(configProfile));
         } catch (error) {
@@ -100,30 +90,22 @@ export class ConfigProfileService {
                 return fail(ERRORS.CONFIG_PROFILE_NOT_FOUND);
             }
 
-            if (configProfile.coreType !== CORE_TYPE.XRAY) {
-                configProfile.config = getSortedProfileConfig(
-                    configProfile.coreType,
-                    configProfile.config,
-                );
-
-                return ok(new GetConfigProfileByUuidResponseModel(configProfile));
-            }
-
+            const driver = this.coreDrivers.get(configProfile.coreType);
             const snippetsMap: Map<string, unknown> = new Map();
-            const snippetsResponse = await this.queryBus.execute(new GetSnippetsQuery());
 
-            if (!snippetsResponse.isOk) {
-                return fail(ERRORS.INTERNAL_SERVER_ERROR);
+            if (driver.supportsSnippets) {
+                const snippetsResponse = await this.queryBus.execute(new GetSnippetsQuery());
+
+                if (!snippetsResponse.isOk) {
+                    return fail(ERRORS.INTERNAL_SERVER_ERROR);
+                }
+
+                for (const snippet of snippetsResponse.response) {
+                    snippetsMap.set(snippet.name, snippet.snippet);
+                }
             }
 
-            for (const snippet of snippetsResponse.response) {
-                snippetsMap.set(snippet.name, snippet.snippet);
-            }
-
-            const config = new XRayConfig(configProfile.config as object);
-            config.replaceSnippets(snippetsMap);
-
-            configProfile.config = config.getSortedConfig();
+            configProfile.config = driver.getComputedConfig(configProfile.config, snippetsMap);
 
             return ok(new GetConfigProfileByUuidResponseModel(configProfile));
         } catch (error) {
@@ -170,7 +152,9 @@ export class ConfigProfileService {
                 return fail(ERRORS.RESERVED_CONFIG_PROFILE_NAME);
             }
 
-            const { sortedConfig, inbounds } = parseProfileConfig(coreType, config);
+            const { sortedConfig, inbounds } = this.coreDrivers
+                .get(coreType)
+                .parseProfileConfig(config, false);
 
             const profileEntity = new ConfigProfileEntity({
                 name,
@@ -295,11 +279,9 @@ export class ConfigProfileService {
         if (config) {
             const existingInbounds = existingConfigProfile.inbounds;
 
-            const { sortedConfig, inbounds } = parseProfileConfig(
-                existingConfigProfile.coreType,
-                config,
-                true,
-            );
+            const { sortedConfig, inbounds } = this.coreDrivers
+                .get(existingConfigProfile.coreType)
+                .parseProfileConfig(config, true);
 
             const inboundsEntities = inbounds.map(
                 (inbound) =>
@@ -314,7 +296,11 @@ export class ConfigProfileService {
                     }),
             );
 
-            await this.syncInbounds(existingInbounds, inboundsEntities);
+            await this.syncInbounds(
+                this.coreDrivers.get(existingConfigProfile.coreType),
+                existingInbounds,
+                inboundsEntities,
+            );
 
             configProfileEntity.config = sortedConfig;
         }
@@ -370,6 +356,7 @@ export class ConfigProfileService {
     }
 
     private async syncInbounds(
+        coreDriver: ICoreDriver,
         existingInbounds: ConfigProfileInboundEntity[],
         newInbounds: ConfigProfileInboundEntity[],
     ): Promise<void> {
@@ -394,24 +381,16 @@ export class ConfigProfileService {
                 this.logger.log(`Updating inbounds: ${toUpdate.map((i) => i.tag).join(', ')}`);
 
                 const existingByUuid = new Map(existingInbounds.map((i) => [i.uuid, i]));
+                const updates: IProfileInboundUpdate[] = [];
 
                 for (const inbound of toUpdate) {
                     await this.configProfileRepository.updateConfigProfileInbound(inbound);
 
-                    if (
-                        inbound.type === AMNEZIAWG_INBOUND_TYPE &&
-                        getAwgAddress(existingByUuid.get(inbound.uuid)?.rawInbound) !==
-                            getAwgAddress(inbound.rawInbound)
-                    ) {
-                        this.logger.log(
-                            `AmneziaWG subnet changed for ${inbound.tag}, resetting peers`,
-                        );
-
-                        await this.configProfileRepository.deleteAwgPeersByInboundUuid(
-                            inbound.uuid,
-                        );
-                    }
+                    const previous = existingByUuid.get(inbound.uuid);
+                    if (previous) updates.push({ previous, next: inbound });
                 }
+
+                await coreDriver.onInboundsUpdated?.(updates);
             }
 
             return;

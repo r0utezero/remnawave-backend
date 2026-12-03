@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { CORE_TYPE_VALUES } from '../constants/core';
 import { ConfigProfileInboundsSchema } from './config-profile-inbounds.schema';
 import { PartialInfraProviderSchema } from './infra-provider.schema';
 import { NodeIpsSchema } from './node-ips.schema';
@@ -44,8 +45,15 @@ export const NodesSchema = z.object({
     system: z.nullable(NodeSystemSchema),
     versions: z.nullable(
         z.object({
+            /** @deprecated version of the running core; use `core.version`. */
             xray: z.string(),
             node: z.string(),
+            core: z.optional(
+                z.object({
+                    type: z.enum(CORE_TYPE_VALUES),
+                    version: z.string(),
+                }),
+            ),
         }),
     ),
     xrayUptime: z.number(),

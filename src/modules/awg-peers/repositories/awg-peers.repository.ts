@@ -132,6 +132,13 @@ export class AwgPeersRepository {
         return result.map((row) => row.id);
     }
 
+    public async deleteByInboundUuid(inboundUuid: string): Promise<void> {
+        await this.qb.kysely
+            .deleteFrom('userAwgPeers')
+            .where('inboundUuid', '=', getKyselyUuid(inboundUuid))
+            .execute();
+    }
+
     public async findUsedIps(inboundUuid: string): Promise<Set<string>> {
         const result = await this.qb.kysely
             .selectFrom('userAwgPeers')

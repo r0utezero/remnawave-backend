@@ -8,5 +8,6 @@ import { AwgPeersRepository } from './repositories/awg-peers.repository';
 @Module({
     imports: [CqrsModule],
     providers: [AwgPeersRepository, AwgPeersService, ...QUERIES],
+    exports: [AwgPeersRepository],
 })
 export class AwgPeersModule {}

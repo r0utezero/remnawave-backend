@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { IQueryHandler, QueryBus, QueryHandler } from '@nestjs/cqrs';
 
 import { HashedSet } from '@remnawave/hashed-set';
-import { StartAwgCommand } from '@remnawave/node-contract';
+import { TAwgCoreConfig } from '@remnawave/node-contract';
 
 import { AmneziaWgConfig } from '@common/helpers/awg-config';
 import { fail, ok, TResult } from '@common/types';
@@ -54,7 +54,7 @@ export class GetPreparedAwgConfigWithUsersHandler implements IQueryHandler<
 
             await this.awgPeersService.ensurePeers(awgInbounds);
 
-            const peers: StartAwgCommand.Request['awgConfig']['peers'] = [];
+            const peers: TAwgCoreConfig['peers'] = [];
 
             for await (const batch of this.awgPeersRepository.streamPeersForConfig(
                 awgInbounds.map((inbound) => inbound.uuid),

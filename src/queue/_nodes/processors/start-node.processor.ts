@@ -9,22 +9,18 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AxiosService } from '@common/axios/axios.service';
 import { RawCacheService } from '@common/raw-cache';
 import { formatExecutionTime, getTime } from '@common/utils/get-elapsed-time';
-import {
-    AMNEZIAWG_INBOUND_TYPE,
-    CACHE_KEYS,
-    CACHE_KEYS_TTL,
-    EVENTS,
-} from '@libs/contracts/constants';
+import { CACHE_KEYS, CACHE_KEYS_TTL, EVENTS } from '@libs/contracts/constants';
 
 import { NodeEvent } from '@integration-modules/notifications/interfaces';
 
-import { GetPreparedAwgConfigWithUsersQuery } from '@modules/awg-peers/queries/get-prepared-awg-config-with-users';
+import { GetConfigProfileCoreTypeQuery } from '@modules/config-profiles/queries/get-config-profile-core-type';
+import { CoreDriversService } from '@modules/cores/core-drivers.service';
 import { GetResolvedIntegrationsQuery } from '@modules/node-integrations/queries/get-resolved-integrations';
 import { mergeNodeIntegrations } from '@modules/node-integrations/utils';
 import { GetPluginByUuidQuery } from '@modules/node-plugins/queries/get-plugin-by-uuid';
 import { UpdateNodeCommand } from '@modules/nodes/commands/update-node';
 import { GetNodeByUuidQuery } from '@modules/nodes/queries/get-node-by-uuid';
-import { GetPreparedConfigWithUsersQuery } from '@modules/users/queries/get-prepared-config-with-users';
+import { buildNodeVersions } from '@modules/nodes/utils/build-node-versions.util';
 
 import { QUEUES_NAMES } from '@queue/queue.enum';
 
@@ -44,6 +40,7 @@ export class StartNodeProcessor extends WorkerHost {
         private readonly eventEmitter: EventEmitter2,
         private readonly commandBus: CommandBus,
         private readonly rawCacheService: RawCacheService,
+        private readonly coreDrivers: CoreDriversService,
     ) {
         super();
     }
@@ -145,20 +142,33 @@ export class StartNodeProcessor extends WorkerHost {
                 return;
             }
 
-            const isAwgProfile = node.activeInbounds.some(
-                (inbound) => inbound.type === AMNEZIAWG_INBOUND_TYPE,
+            const coreTypeResult = await this.queryBus.execute(
+                new GetConfigProfileCoreTypeQuery(node.activeConfigProfileUuid),
             );
 
-            if (isAwgProfile && !xrayStatusResponse.response.coreType) {
+            if (!coreTypeResult.isOk) {
+                throw new Error('Failed to resolve core type of the node config profile');
+            }
+
+            const coreType = coreTypeResult.response;
+            const coreDriver = this.coreDrivers.get(coreType);
+            const unsupportedCoreMessage = this.coreDrivers.getUnsupportedCoreMessage(
+                xrayStatusResponse.response,
+                coreType,
+            );
+
+            if (unsupportedCoreMessage) {
                 await this.commandBus.execute(
                     new UpdateNodeCommand({
                         uuid: node.uuid,
-                        lastStatusMessage: `Remnawave Node ${xrayStatusResponse.response.nodeVersion} does not support AmneziaWG. Please upgrade the node.`,
+                        lastStatusMessage: unsupportedCoreMessage,
                         lastStatusChange: new Date(),
                         isConnected: false,
                         isConnecting: false,
                     }),
                 );
+
+                this.logger.error(`Node ${node.uuid}: ${unsupportedCoreMessage}`);
 
                 return;
             }
@@ -228,83 +238,46 @@ export class StartNodeProcessor extends WorkerHost {
                     .filter((integration) => integration !== undefined),
             );
 
-            const connectionOpts = {
-                address: node.address,
-                port: node.port,
-                proxyUrl: node.proxyUrl,
-            };
-
-            const internalsBase = {
-                forceRestart: force ?? false,
-                metadata: {
-                    uuid: node.uuid,
-                    name: node.name,
-                    countryCode: node.countryCode,
-                    id: Number(node.id),
-                    tags: node.tags,
-                },
-                integrations: nodeIntegrations,
-            };
-
             const startTime = getTime();
-            let reqStartTime = startTime;
-            let startNodeResult: Awaited<ReturnType<AxiosService['startXray']>>;
+            const prepared = await coreDriver.prepareNodeStart(
+                node.activeConfigProfileUuid,
+                node.activeInbounds,
+            );
 
-            if (isAwgProfile) {
-                const config = await this.queryBus.execute(
-                    new GetPreparedAwgConfigWithUsersQuery(
-                        node.activeConfigProfileUuid,
-                        node.activeInbounds,
-                    ),
-                );
+            this.logger.log(
+                `Generated ${coreDriver.displayName} config for node in ${formatExecutionTime(startTime)}`,
+            );
 
-                this.logger.log(
-                    `Generated AmneziaWG config for node in ${formatExecutionTime(startTime)}`,
-                );
-
-                if (!config.isOk) {
-                    throw new Error('Failed to get AmneziaWG config for node');
-                }
-
-                reqStartTime = getTime();
-
-                startNodeResult = await this.axios.startAwg(
-                    {
-                        awgConfig: config.response.awgConfig,
-                        internals: {
-                            ...internalsBase,
-                            hashes: config.response.hashesPayload,
-                        },
-                    },
-                    connectionOpts,
-                );
-            } else {
-                const config = await this.queryBus.execute(
-                    new GetPreparedConfigWithUsersQuery(
-                        node.activeConfigProfileUuid,
-                        node.activeInbounds,
-                    ),
-                );
-
-                this.logger.log(`Generated config for node in ${formatExecutionTime(startTime)}`);
-
-                if (!config.isOk) {
-                    throw new Error('Failed to get config for node');
-                }
-
-                reqStartTime = getTime();
-
-                startNodeResult = await this.axios.startXray(
-                    {
-                        xrayConfig: config.response.config as unknown as Record<string, unknown>,
-                        internals: {
-                            ...internalsBase,
-                            hashes: config.response.hashesPayload,
-                        },
-                    },
-                    connectionOpts,
-                );
+            if (!prepared.isOk) {
+                throw new Error(`Failed to get ${coreDriver.displayName} config for node`);
             }
+
+            const reqStartTime = getTime();
+
+            const startNodeResult = await this.axios.startCore(
+                {
+                    coreType,
+                    config: prepared.response.config,
+                    internals: {
+                        hashes: prepared.response.hashesPayload,
+                        forceRestart: force ?? false,
+                        metadata: {
+                            uuid: node.uuid,
+                            name: node.name,
+                            countryCode: node.countryCode,
+                            id: Number(node.id),
+                            tags: node.tags,
+                        },
+                        integrations: nodeIntegrations,
+                    },
+                },
+                {
+                    address: node.address,
+                    port: node.port,
+                    proxyUrl: node.proxyUrl,
+                },
+                !this.coreDrivers.isMultiCoreNode(xrayStatusResponse.response),
+            );
 
             this.logger.log(`Started node in ${formatExecutionTime(reqStartTime)}`);
 
@@ -331,13 +304,7 @@ export class StartNodeProcessor extends WorkerHost {
                 },
                 {
                     key: CACHE_KEYS.NODE_VERSIONS(node.uuid),
-                    value:
-                        nodeResponse.nodeInformation.version && nodeResponse.version
-                            ? {
-                                  xray: nodeResponse.version,
-                                  node: nodeResponse.nodeInformation.version,
-                              }
-                            : null,
+                    value: buildNodeVersions(nodeResponse),
                 },
                 {
                     key: CACHE_KEYS.NODE_SYSTEM_STATS(node.uuid),

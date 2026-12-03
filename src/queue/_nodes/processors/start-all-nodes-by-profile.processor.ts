@@ -8,9 +8,11 @@ import { CommandBus, QueryBus } from '@nestjs/cqrs';
 
 import { AxiosService } from '@common/axios/axios.service';
 import { RawCacheService } from '@common/raw-cache';
-import { AMNEZIAWG_INBOUND_TYPE, CACHE_KEYS, CACHE_KEYS_TTL } from '@libs/contracts/constants';
+import { CACHE_KEYS, CACHE_KEYS_TTL } from '@libs/contracts/constants';
 
 import { ConfigProfileInboundEntity } from '@modules/config-profiles/entities';
+import { GetConfigProfileCoreTypeQuery } from '@modules/config-profiles/queries/get-config-profile-core-type';
+import { CoreDriversService } from '@modules/cores/core-drivers.service';
 import { GetResolvedIntegrationsQuery } from '@modules/node-integrations/queries/get-resolved-integrations';
 import { mergeNodeIntegrations } from '@modules/node-integrations/utils';
 import { NodePluginEntity } from '@modules/node-plugins/entities';
@@ -18,7 +20,7 @@ import { GetAllPluginsQuery } from '@modules/node-plugins/queries/get-all-plugin
 import { NodesEntity } from '@modules/nodes';
 import { UpdateNodeCommand } from '@modules/nodes/commands/update-node';
 import { FindNodesByCriteriaQuery } from '@modules/nodes/queries/find-nodes-by-criteria';
-import { GetPreparedConfigWithUsersQuery } from '@modules/users/queries/get-prepared-config-with-users/get-prepared-config-with-users.query';
+import { buildNodeVersions } from '@modules/nodes/utils/build-node-versions.util';
 
 import { NodesQueuesService } from '@queue/_nodes';
 
@@ -44,6 +46,7 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
         private readonly queryBus: QueryBus,
         private readonly commandBus: CommandBus,
         private readonly rawCacheService: RawCacheService,
+        private readonly coreDrivers: CoreDriversService,
     ) {
         super();
         this.CONCURRENCY = 20;
@@ -81,12 +84,21 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
 
             const { response: nodes } = findNodesByCriteriaResult;
 
-            // AmneziaWG profiles: per-node config (IP allocation, peers) is built by the regular start-node flow
-            if (
-                nodes.some((node) =>
-                    node.activeInbounds.some((inbound) => inbound.type === AMNEZIAWG_INBOUND_TYPE),
-                )
-            ) {
+            const coreTypeResult = await this.queryBus.execute(
+                new GetConfigProfileCoreTypeQuery(payload.profileUuid),
+            );
+
+            if (!coreTypeResult.isOk) {
+                this.logger.error(`Failed to resolve core type of profile ${payload.profileUuid}`);
+                return;
+            }
+
+            const coreType = coreTypeResult.response;
+            const coreDriver = this.coreDrivers.get(coreType);
+            const sliceForNode = coreDriver.sliceForNode?.bind(coreDriver);
+
+            // Cores with per-node config are started through the regular start-node flow
+            if (!sliceForNode) {
                 for (const node of nodes) {
                     await this.nodesQueuesService.startNode({
                         nodeUuid: node.uuid,
@@ -185,17 +197,17 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
 
             const startTime = Date.now();
 
-            const config = await this.queryBus.execute(
-                new GetPreparedConfigWithUsersQuery(
-                    payload.profileUuid,
-                    Array.from(activeInboundsOnNodes.values()),
-                ),
+            const prepared = await coreDriver.prepareNodeStart(
+                payload.profileUuid,
+                Array.from(activeInboundsOnNodes.values()),
             );
 
-            this.logger.log(`Generated config for nodes by Profile in ${Date.now() - startTime}ms`);
+            this.logger.log(
+                `Generated ${coreDriver.displayName} config for nodes by Profile in ${Date.now() - startTime}ms`,
+            );
 
             const mapper = async (node: NodesEntity) => {
-                if (!config.isOk) {
+                if (!prepared.isOk) {
                     throw new Error('Failed to get config');
                 }
 
@@ -263,6 +275,26 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
                     );
                 }
 
+                const unsupportedCoreMessage = this.coreDrivers.getUnsupportedCoreMessage(
+                    xrayStatusResponse.response,
+                    coreType,
+                );
+
+                if (unsupportedCoreMessage) {
+                    await this.commandBus.execute(
+                        new UpdateNodeCommand({
+                            uuid: node.uuid,
+                            lastStatusMessage: unsupportedCoreMessage,
+                            lastStatusChange: new Date(),
+                            isConnected: false,
+                            isConnecting: false,
+                        }),
+                    );
+
+                    this.logger.error(`Node ${node.uuid}: ${unsupportedCoreMessage}`);
+                    return;
+                }
+
                 if (pluginsSupported) {
                     let plugin: {
                         uuid: string;
@@ -314,25 +346,14 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
                     }
                 }
 
-                const filteredInboundsHashes = config.response.hashesPayload.inbounds.filter(
-                    (inbound) => activeNodeInboundsTags.has(inbound.tag),
-                );
+                const nodeStart = sliceForNode(prepared.response, activeNodeInboundsTags);
 
-                const startXrayResponse = await this.axios.startXray(
+                const startXrayResponse = await this.axios.startCore(
                     {
-                        xrayConfig: {
-                            ...config.response.config,
-                            inbounds: config.response.config.inbounds!.filter(
-                                (inbound) =>
-                                    activeNodeInboundsTags.has(inbound.tag!) ||
-                                    this.isUnsecureInbound(inbound.protocol),
-                            ),
-                        } as unknown as Record<string, unknown>,
+                        coreType,
+                        config: nodeStart.config,
                         internals: {
-                            hashes: {
-                                emptyConfig: config.response.hashesPayload.emptyConfig,
-                                inbounds: filteredInboundsHashes,
-                            },
+                            hashes: nodeStart.hashesPayload,
                             forceRestart: payload.force ?? false,
                             metadata: {
                                 uuid: node.uuid,
@@ -349,6 +370,7 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
                         port: node.port,
                         proxyUrl: node.proxyUrl,
                     },
+                    !this.coreDrivers.isMultiCoreNode(xrayStatusResponse.response),
                 );
 
                 switch (startXrayResponse.isOk) {
@@ -379,13 +401,7 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
                             },
                             {
                                 key: CACHE_KEYS.NODE_VERSIONS(node.uuid),
-                                value:
-                                    nodeResponse.nodeInformation.version && nodeResponse.version
-                                        ? {
-                                              xray: nodeResponse.version,
-                                              node: nodeResponse.nodeInformation.version,
-                                          }
-                                        : null,
+                                value: buildNodeVersions(nodeResponse),
                             },
                         ]);
 
@@ -416,9 +432,5 @@ export class StartAllNodesByProfileQueueProcessor extends WorkerHost {
             await this.nodesQueuesService.queues.startNode.resume();
             await this.nodesQueuesService.queues.startAllNodes.resume();
         }
-    }
-
-    private isUnsecureInbound(protocol: string): boolean {
-        return ['dokodemo-door', 'http', 'mixed', 'tun', 'tunnel', 'wireguard'].includes(protocol);
     }
 }

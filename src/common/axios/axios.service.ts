@@ -30,9 +30,8 @@ import {
     RecreateTablesCommand,
     RemoveUserCommand,
     RemoveUsersCommand,
-    StartAwgCommand,
+    StartCoreCommand,
     StartXrayCommand,
-    StopAwgCommand,
     StopXrayCommand,
     SyncCommand,
     UnblockIpsCommand,
@@ -282,29 +281,32 @@ export class AxiosService {
         });
     }
 
-    public async startAwg(
-        data: StartAwgCommand.Request,
+    /**
+     * Starts a core on the node. Nodes without multi-core support only have the
+     * legacy Xray route; pass `legacyXrayRoute` for them (Xray only).
+     */
+    public async startCore(
+        data: StartCoreCommand.Request,
         opts: INodeConnectionOpts,
-    ): Promise<TResult<StartAwgCommand.Response['response']>> {
-        return this.request<StartAwgCommand.Response>({
-            label: 'START AWG',
-            path: StartAwgCommand.url,
+        legacyXrayRoute = false,
+    ): Promise<TResult<StartCoreCommand.Response['response']>> {
+        if (legacyXrayRoute) {
+            const result = await this.startXray(
+                { xrayConfig: data.config, internals: data.internals },
+                opts,
+            );
+
+            return result.isOk ? ok({ ...result.response, coreType: data.coreType }) : result;
+        }
+
+        return this.request<StartCoreCommand.Response>({
+            label: `START CORE ${data.coreType}`,
+            path: StartCoreCommand.url,
             opts,
             data,
             compress: true,
             logAxiosError: false,
             timeout: 60_000,
-        });
-    }
-
-    public async stopAwg(
-        opts: INodeConnectionOpts,
-    ): Promise<TResult<StopAwgCommand.Response['response']>> {
-        return this.request<StopAwgCommand.Response>({
-            label: 'STOP AWG',
-            path: StopAwgCommand.url,
-            opts,
-            method: 'get',
         });
     }
 
