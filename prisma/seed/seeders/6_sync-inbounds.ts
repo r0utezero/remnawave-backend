@@ -1,8 +1,19 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import consola from 'consola';
 
+import { AmneziaWgConfig } from '@common/helpers/awg-config/awg-config.validator';
 import { XRayConfig } from '@common/helpers/xray-config';
 import { diffInbounds } from '@common/utils/inbounds';
+import { CORE_TYPE, TCoreType } from '@libs/contracts/constants';
+
+/** The seed runs outside Nest, so core drivers are not available here. A new core must be added too. */
+const CONFIG_PARSERS: Record<
+    TCoreType,
+    (config: object) => Pick<XRayConfig | AmneziaWgConfig, 'getAllInbounds'>
+> = {
+    [CORE_TYPE.XRAY]: (config) => new XRayConfig(config),
+    [CORE_TYPE.AMNEZIAWG]: (config) => new AmneziaWgConfig(config),
+};
 
 export async function syncInbounds(prisma: PrismaClient) {
     consola.start('Syncing inbounds...');
@@ -12,7 +23,9 @@ export async function syncInbounds(prisma: PrismaClient) {
     for (const configProfile of configProfiles) {
         consola.start(`Syncing ${configProfile.name}...`);
 
-        const validatedConfig = new XRayConfig(configProfile.config as object);
+        const validatedConfig = CONFIG_PARSERS[configProfile.coreType as TCoreType](
+            configProfile.config as object,
+        );
 
         const existingInbounds = await prisma.configProfileInbounds.findMany({
             where: {
