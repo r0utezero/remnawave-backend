@@ -9,6 +9,7 @@ import type {
 import { applyHostMapper } from '../host-mapper';
 import { ResolvedProxyConfig } from '../resolve-proxy/interfaces';
 import { SubscriptionTemplateService } from '../subscription-template.service';
+import { buildAwgJsonContainer, IAwgJsonContainer } from './awg';
 import {
     IGenerateConfigParams,
     Outbound,
@@ -207,6 +208,7 @@ export class XrayJsonGeneratorService {
             isExtendedClient,
             overrideTemplateName,
             ignoreHostXrayJsonTemplate = false,
+            awgHosts = [],
         } = params;
 
         try {
@@ -215,7 +217,7 @@ export class XrayJsonGeneratorService {
                 overrideTemplateName,
             )) as unknown as XrayJsonConfig;
 
-            const configs: XrayJsonConfig[] = [];
+            const configs: (XrayJsonConfig | IAwgJsonContainer)[] = [];
 
             for (const host of hosts) {
                 if (host.metadata.isHidden) continue;
@@ -246,6 +248,16 @@ export class XrayJsonGeneratorService {
                     remarks: outboundConfig.remarks,
                     meta: outboundConfig.meta,
                 });
+            }
+
+            const visibleAwgHosts = awgHosts.filter(
+                ({ metadata }) =>
+                    !metadata.isHidden &&
+                    !metadata.excludeFromSubscriptionTypes.includes('XRAY_JSON'),
+            );
+
+            if (visibleAwgHosts.length > 0) {
+                configs.push(buildAwgJsonContainer(visibleAwgHosts));
             }
 
             return JSON.stringify(configs, null, 0);

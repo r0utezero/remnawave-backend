@@ -11,6 +11,16 @@ export function isExtendedClient(userAgent: string): boolean {
     return EXTENDED_CLIENTS_REGEXES.some((client) => client.test(userAgent));
 }
 
+/**
+ * Clients that read AmneziaWG servers from an Xray JSON subscription.
+ * INCY does so on iOS and Android only: https://docs.incy.cc/subscription-format/
+ */
+export const AWG_IN_XRAY_JSON_CLIENTS = [/^INCY\/[^/]+\/(?:ios|android)\b/i] as const;
+
+export function isAwgInXrayJsonSupported(userAgent: string): boolean {
+    return AWG_IN_XRAY_JSON_CLIENTS.some((client) => client.test(userAgent));
+}
+
 export const JSON_SUBSCRIPTION_FALLBACK_CLIENTS = [
     /^[Ss]treisand/,
     /^Happ\//,

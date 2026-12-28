@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { SUBSCRIPTION_CONFIG_TYPES } from './constants/config-types';
+import { isAwgInXrayJsonSupported } from './constants/extended-clients';
 import { ClashGeneratorService } from './generators/clash.generator.service';
 import { MihomoGeneratorService } from './generators/mihomo.generator.service';
 import { SingBoxGeneratorService } from './generators/singbox.generator.service';
@@ -32,7 +33,9 @@ export class RenderTemplatesService {
 
         const includeAwg =
             srrContext.matchedResponseType === 'XRAY_BASE64' ||
-            srrContext.matchedResponseType === 'MIHOMO';
+            srrContext.matchedResponseType === 'MIHOMO' ||
+            (srrContext.matchedResponseType === 'XRAY_JSON' &&
+                isAwgInXrayJsonSupported(srrContext.userAgent));
 
         const { proxies: formattedHosts, awg: awgHosts } =
             await this.resolveProxyConfigService.resolveSubscriptionConfigs(
@@ -108,6 +111,7 @@ export class RenderTemplatesService {
                         isExtendedClient: srrContext.isExtendedClient,
                         overrideTemplateName: srrContext.overrideTemplateName,
                         ignoreHostXrayJsonTemplate: srrContext.ignoreHostXrayJsonTemplate,
+                        awgHosts,
                     }),
                     contentType: SUBSCRIPTION_CONFIG_TYPES['XRAY_JSON'].CONTENT_TYPE,
                 };

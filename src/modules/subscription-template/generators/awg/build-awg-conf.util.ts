@@ -71,11 +71,33 @@ export function buildAwgConf(config: IResolvedAwgConfig): string {
     return lines.join('\n') + '\n';
 }
 
+function encodeAwgConf(config: IResolvedAwgConfig): string {
+    return Buffer.from(buildAwgConf(config)).toString('base64url');
+}
+
 /**
  * awg://<base64url(conf)>#<remark> - understood by INCY and compatible clients.
  */
 export function buildAwgLink(config: IResolvedAwgConfig): string {
-    const conf = Buffer.from(buildAwgConf(config)).toString('base64url');
+    return `awg://${encodeAwgConf(config)}#${encodeURIComponent(config.finalRemark)}`;
+}
 
-    return `awg://${conf}#${encodeURIComponent(config.finalRemark)}`;
+export interface IAwgJsonContainer {
+    type: 'amneziawg';
+    version: 1;
+    servers: { name: string; config: string }[];
+}
+
+/**
+ * Element of an Xray JSON subscription array that carries AmneziaWG servers (INCY format).
+ */
+export function buildAwgJsonContainer(configs: IResolvedAwgConfig[]): IAwgJsonContainer {
+    return {
+        type: 'amneziawg',
+        version: 1,
+        servers: configs.map((config) => ({
+            name: config.finalRemark,
+            config: encodeAwgConf(config),
+        })),
+    };
 }

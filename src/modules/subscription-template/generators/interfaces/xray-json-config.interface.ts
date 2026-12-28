@@ -1,6 +1,9 @@
 import type { TRemnawaveInjector } from '@libs/contracts/models';
 
-import { ResolvedProxyConfig } from '@modules/subscription-template/resolve-proxy/interfaces';
+import {
+    IResolvedAwgConfig,
+    ResolvedProxyConfig,
+} from '@modules/subscription-template/resolve-proxy/interfaces';
 
 export interface StreamSettings {
     network: string;
@@ -64,4 +67,6 @@ export interface IGenerateConfigParams {
     isExtendedClient: boolean;
     overrideTemplateName?: string;
     ignoreHostXrayJsonTemplate?: boolean;
+    /** Pass only for clients that support AmneziaWG inside Xray JSON. */
+    awgHosts?: IResolvedAwgConfig[];
 }
