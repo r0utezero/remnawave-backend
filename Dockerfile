@@ -21,6 +21,7 @@ WORKDIR /opt/app
 
 COPY package*.json ./
 COPY patches ./patches
+COPY vendor ./vendor
 COPY prisma ./prisma
 COPY rspack.config.mjs ./
 COPY prisma.config.ts ./prisma.config.ts
